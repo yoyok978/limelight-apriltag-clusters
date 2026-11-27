@@ -19,12 +19,12 @@ cluster center's position, and sticker pitch and roll from its rotation.
 llrobot[0]: 0 = no robot inputs: use DEFAULT_ALLIANCE and CAM_PITCH (set at the
 top of the script). The inputs are all zeros until the robot sends something.
 Any other value (the Java code sends 1) = use llrobot[1] and llrobot[2].
-llrobot[1]: alliance filter. 0 = any (all 4 clusters), 1 = blue (clusters 38,
-42), 2 = red (clusters 30, 34).
+llrobot[1]: alliance filter. 1 = blue (clusters 38,
+42), 0 = red (clusters 30, 34).
 llrobot[2]: camera pitch in degrees, + = tilted up (0 = level, 90 = straight
 up). Outputs are corrected to a level frame, as if the camera were level.
-Only the allowed clusters are tracked; if several are visible, the closest
-one (the one containing the biggest tag in the image) is reported.
+The pipeline reports the allowed upright cluster with the largest visible tag.
+If no upright cluster has a valid pose, the output is NO_TARGET.
 
 All angles, inputs and outputs, are in degrees (never radians).
 
@@ -44,6 +44,28 @@ right = -range*sin(bearing), forward = range*cos(bearing).
 Provided by Rocket Robotics, FTC 21615
 Copyright (c) 2026 Maxim Vanier
 SPDX-License-Identifier: MIT
+
+MIT License
+
+Copyright (c) 2026 Maxim Vanier
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 """
 
 import math
@@ -59,26 +81,28 @@ DECIMATE = 2.0
 # 1 = draw the readout box on the stream, 0 = skip it (faster, e.g. for matches)
 READOUT = 1
 
+# Absolute image roll must be below this limit for a cluster to count as upright.
+UPRIGHT_ROLL_LIMIT_DEG = 90.0
+
 # 1 = Limelight mounted upside down: the image is rotated 180 degrees for analysis and
 # rotated back after drawing. Set Stream Orientation to Upside-down to view it.
 UPSIDE_DOWN = 0
 
 # Used while llrobot[0] is 0 (no robot inputs, e.g. testing over USB).
-DEFAULT_ALLIANCE = 0  # 0 = any, 1 = blue, 2 = red
+DEFAULT_ALLIANCE = 0  # 0 = red, 1 = blue
 CAM_PITCH = 30.0      # camera pitch in degrees, + = tilted up
 
 TAG_CENTER_X = (-6.5, -2.75, 2.75, 6.5)
 HALF = 3.25 / 2
 RED_CLUSTERS, BLUE_CLUSTERS = (30, 34), (38, 42)
 # alliance input -> (name, clusters tracked)
-ALLIANCES = {0: ("ANY", RED_CLUSTERS + BLUE_CLUSTERS),
-             1: ("BLUE", BLUE_CLUSTERS), 2: ("RED", RED_CLUSTERS)}
+ALLIANCES = {0: ("RED", RED_CLUSTERS), 1: ("BLUE", BLUE_CLUSTERS)}
 CLUSTER_NAMES = {30: "RED SCORING", 34: "RED AUDIENCE",
                  38: "BLUE AUDIENCE", 42: "BLUE SCORING"}
 NO_TARGET = [-1, 0, 0, 0, 0, 0, 0, 0]
 
 # Readout colors (BGR)
-RED_TEXT, BLUE_TEXT, ANY_TEXT = (90, 90, 255), (255, 170, 60), (230, 230, 230)
+RED_TEXT, BLUE_TEXT = (90, 90, 255), (255, 170, 60)
 LABEL_TEXT, VALUE_TEXT = (170, 170, 170), (255, 255, 255)
 
 # Camera calibration from default.cal (measured at 1280x960). Scaled to the
@@ -141,13 +165,7 @@ def draw_readout(image, alliance, cam_pitch, out):
     font, fs, th = cv2.FONT_HERSHEY_SIMPLEX, 0.45 * scale, max(1, int(round(scale)))
     line_h, pad = int(20 * scale), int(8 * scale)
     cluster_id, num_tags, rng, bearing, height, elevation, st_pitch, roll = out
-    # Color by the cluster's alliance when one is found, else by the filter.
-    if cluster_id in RED_CLUSTERS or (cluster_id < 0 and alliance == "RED"):
-        color = RED_TEXT
-    elif cluster_id in BLUE_CLUSTERS or (cluster_id < 0 and alliance == "BLUE"):
-        color = BLUE_TEXT
-    else:
-        color = ANY_TEXT
+    color = RED_TEXT if alliance == "RED" else BLUE_TEXT
 
     if cluster_id < 0:
         header = "%s ALLIANCE  -  no cluster   cam pitch %+.1f" % (alliance, cam_pitch)
@@ -200,10 +218,10 @@ def runPipeline(image, llrobot):
 def process(image, llrobot):
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     if len(llrobot) >= 3 and llrobot[0] != 0:  # robot is sending inputs
-        alliance_code, cam_pitch = int(llrobot[1]), float(llrobot[2])
+        alliance_code, cam_pitch = llrobot[1], float(llrobot[2])
     else:
         alliance_code, cam_pitch = DEFAULT_ALLIANCE, CAM_PITCH
-    alliance, tracked = ALLIANCES.get(alliance_code, ALLIANCES[0])
+    alliance, tracked = ALLIANCES.get(alliance_code, ALLIANCES[DEFAULT_ALLIANCE])
 
     # Group detected corners by cluster: {base_id: (sticker_pts, image_pts)}
     clusters = {}
@@ -220,31 +238,64 @@ def process(image, llrobot):
         obj, img = clusters.setdefault(base, ([], []))
         obj.append(TAG_CORNERS[tag_id - base])
         img.append(corners)
-        cv2.polylines(image, [corners.astype(np.int32)], True, (0, 255, 0), 2)
-
-    if not clusters:
-        draw_readout(image, alliance, cam_pitch, NO_TARGET)
-        return np.array([[]]), image, NO_TARGET
-
-    # Closer cluster = the one containing the biggest tag in the image.
-    target = max(clusters, key=lambda b: max(cv2.contourArea(c) for c in clusters[b][1]))
-    obj, img = clusters[target]
-
-    # Undistort the corners to normalized camera coords (x/z, y/z), then solve
-    # the cluster pose with planar PnP. The camera matrix is the identity here.
+    # Try the largest apparent tag first, skipping clusters that are upside down.
     K, D = camera_model(gray.shape[1], gray.shape[0])
+    candidates = sorted(
+        clusters.items(),
+        key=lambda item: max(cv2.contourArea(corners) for corners in item[1][1]),
+        reverse=True,
+    )
+    for target, (obj, img) in candidates:
+        result = solve_upright_cluster(obj, img, K, D, cam_pitch)
+        if result is None:
+            continue
+
+        center, outline, pose = result
+        for corners in img:
+            cv2.polylines(image, [corners.astype(np.int32)], True, (0, 255, 0), 2)
+        cv2.polylines(image, [outline], True, (255, 0, 255), 2)
+        cv2.drawMarker(image, tuple(map(int, center)), (255, 0, 255),
+                       cv2.MARKER_CROSS, 30, 2)
+        out = [target, len(obj), *pose]
+        draw_readout(image, alliance, cam_pitch, out)
+        return outline, image, out
+
+    draw_readout(image, alliance, cam_pitch, NO_TARGET)
+    return np.array([[]]), image, NO_TARGET
+
+
+def solve_upright_cluster(obj, img, K, D, cam_pitch):
+    # Solve planar PnP in normalized camera coordinates using all visible corners.
     norm = cv2.undistortPoints(np.vstack(img).reshape(-1, 1, 2), K, D)
     obj_pts = np.vstack(obj)
     ok, rvec, t = cv2.solvePnP(obj_pts, norm, np.eye(3), None,
                                flags=cv2.SOLVEPNP_IPPE)
-    if not ok:
-        draw_readout(image, alliance, cam_pitch, NO_TARGET)
-        return np.array([[]]), image, NO_TARGET
+    if not ok or not np.isfinite(rvec).all() or not np.isfinite(t).all():
+        return None
     if len(obj) > 1:
         # With 2+ tags, polish the pose with Levenberg-Marquardt on all corners.
         rvec, t = cv2.solvePnPRefineLM(obj_pts, norm, np.eye(3), None, rvec, t)
     t = t.ravel()  # cluster center from the camera, inches (x right, y down, z forward)
 
+    if not np.isfinite(rvec).all() or not np.isfinite(t).all() or t[2] <= 0:
+        return None
+
+    # Project the center, a point 1 in along +x (for roll), and the cluster
+    # outline into the image.
+    pts = np.array([[0, 0, 0], [1, 0, 0],
+                    [-8.125, -HALF, 0], [8.125, -HALF, 0],
+                    [8.125, HALF, 0], [-8.125, HALF, 0]], np.float32)
+    p = cv2.projectPoints(pts, rvec, t, K, D)[0].reshape(-1, 2)
+    if not np.isfinite(p).all():
+        return None
+    dx, dy = p[1] - p[0]
+    roll = math.degrees(math.atan2(-dy, dx))
+    if dx == 0 and dy == 0:
+        return None
+    if abs(roll) >= UPRIGHT_ROLL_LIMIT_DEG:
+        return None
+
+    outline = p[2:].astype(np.int32).reshape(-1, 1, 2)
     # Undo the camera pitch: rotate camera-frame vectors (x right, y down,
     # z forward) about the camera's x axis into a level frame (right, up, forward).
     a = math.radians(cam_pitch)
@@ -265,19 +316,4 @@ def process(image, llrobot):
     _, n_up, n_fwd = level(-R[:, 2])
     st_pitch = math.degrees(math.atan2(-n_fwd, -n_up))
 
-    # Project the center, a point 1 in along +x (for roll), and the cluster
-    # outline into the image.
-    pts = np.array([[0, 0, 0], [1, 0, 0],
-                    [-8.125, -HALF, 0], [8.125, -HALF, 0],
-                    [8.125, HALF, 0], [-8.125, HALF, 0]], np.float32)
-    p = cv2.projectPoints(pts, rvec, t, K, D)[0].reshape(-1, 2)
-    cx, cy = p[0]
-    roll = math.degrees(math.atan2(-(p[1][1] - cy), p[1][0] - cx))
-
-    outline = p[2:].astype(np.int32).reshape(-1, 1, 2)
-    cv2.polylines(image, [outline], True, (255, 0, 255), 1)
-    cv2.drawMarker(image, (int(cx), int(cy)), (255, 0, 255), cv2.MARKER_CROSS, 30, 2)
-
-    out = [target, len(obj), rng, bearing, height, elevation, st_pitch, roll]
-    draw_readout(image, alliance, cam_pitch, out)
-    return outline, image, out
+    return p[0], outline, (rng, bearing, height, elevation, st_pitch, roll)

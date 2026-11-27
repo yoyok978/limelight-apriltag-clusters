@@ -8,7 +8,7 @@ A Python SnapScript pipeline for the Limelight 3A. It finds **AprilTag Clusters*
 
 | File | Purpose |
 |---|---|
-| `apriltag_cluster.py` | The Limelight pipeline (paste into the web UI) |
+| `apriltag_cluster_upright.py` | The Limelight pipeline (paste into the web UI) |
 | `ClusterCenterTeleOp.java` | Sample FTC OpMode that reads the results |
 | `test_apriltag_cluster.py` | Offline test with synthetic images (PC only) |
 | `default.cal` | Camera calibration the script's constants come from |
@@ -19,11 +19,11 @@ A Python SnapScript pipeline for the Limelight 3A. It finds **AprilTag Clusters*
 2. **Open the web UI** at http://limelight.local:5801, with the Limelight plugged into your computer or the Control Hub.
 3. **Choose a pipeline slot**, e.g. pipeline **1**. Its index must match `CLUSTER_PIPELINE` in the Java code.
 4. **Set the pipeline type to Python:** on the **Input** tab, set *Pipeline Type* to **Python**.
-5. **Load the script:** on the **Python Editor** tab, replace the code with the contents of `apriltag_cluster.py`, then click **Save**. Errors appear in the console below the editor.
+5. **Load the script:** on the **Python Editor** tab, replace the code with the contents of `apriltag_cluster_upright.py`, then click **Save**. Errors appear in the console below the editor.
 6. **Adjust the image:** on the **Input** tab, raise exposure/gain until the tags are sharp and not blurred when the robot moves. The 3A has no LEDs. Any resolution works, because the calibration scales automatically.
 7. **Configure the robot:** in the Driver Station robot configuration, add the Limelight under the Control Hub's USB devices with the name **`limelight`**.
 
-Optional tuning, at the top of `apriltag_cluster.py`:
+Optional tuning, at the top of `apriltag_cluster_upright.py`:
 
 | Setting | Default | Effect |
 |---|---|---|

@@ -1,5 +1,5 @@
 """
-Offline test for apriltag_cluster.py (run on a PC, not the Limelight).
+Offline test for apriltag_cluster_upright.py (run on a PC).
 
 Renders a synthetic cluster sticker at known camera poses through the
 calibrated lens (default.cal), hides different subsets of its tags, and
@@ -9,7 +9,31 @@ The Limelight's `from apriltag import apriltag` is emulated with
 pupil_apriltags, which wraps the same AprilTag3 C library.
 
     pip install opencv-python numpy pupil-apriltags
-    python test_apriltag_cluster.py
+    python test_apriltag_cluster_upright.py
+
+Adapted from Rocket Robotics FTC 21615.
+
+MIT License
+
+Copyright (c) 2026 Maxim Vanier
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 """
 
 import itertools
@@ -38,7 +62,7 @@ class _LLApriltag:
 
 
 sys.modules["apriltag"] = types.SimpleNamespace(apriltag=_LLApriltag)
-import apriltag_cluster as ac  # noqa: E402
+import apriltag_cluster_upright as ac  # noqa: E402
 
 W, H = 640, 480
 PPI = 60  # texture pixels per inch
@@ -144,8 +168,12 @@ def main():
             for vis in itertools.combinations(range(4), n):
                 img = render(38, set(vis), rvec, tvec)
                 t0 = time.perf_counter()
-                _, _, py = ac.runPipeline(img, inputs(0))  # any alliance, level camera
+                contour, _, py = ac.runPipeline(img, inputs(1))  # blue alliance, level camera
                 times.append(time.perf_counter() - t0)
+                if name == "upside down":
+                    assert py == ac.NO_TARGET and contour.size == 0, (name, vis, py)
+                    total += 1
+                    continue
                 in_err = math.dist(position(py), truth)
                 worst_in = max(worst_in, in_err)
                 ang_err = max(abs(py[3] - exp_bearing), abs(py[5] - exp_elev))
@@ -164,15 +192,17 @@ def main():
                           % (name, vis, in_err, ang_err, pitch_err, roll_err))
 
     blank = np.full((H, W, 3), 128, np.uint8)
-    assert ac.runPipeline(blank, inputs(0))[2] == ac.NO_TARGET
+    assert ac.runPipeline(blank, inputs(1))[2] == ac.NO_TARGET
     blue = render(38, {0, 1}, euler(0, 0, 0), np.array([0, 0, 24.0]))
     red = render(34, {2, 3}, euler(0, 0, 0), np.array([0, 0, 24.0]))
-    assert ac.runPipeline(blue, inputs(2))[2] == ac.NO_TARGET  # red ignores blue clusters
-    assert ac.runPipeline(red, inputs(1))[2] == ac.NO_TARGET   # blue ignores red clusters
-    assert ac.runPipeline(blue, inputs(1))[2][0] == 38
-    assert ac.runPipeline(red, inputs(2))[2][0] == 34
-    assert ac.runPipeline(blue, inputs(0))[2][0] == 38         # any sees both
-    assert ac.runPipeline(red, inputs(0))[2][0] == 34
+    assert ac.runPipeline(blue.copy(), inputs(0))[2] == ac.NO_TARGET  # red ignores blue clusters
+    assert ac.runPipeline(red.copy(), inputs(1))[2] == ac.NO_TARGET   # blue ignores red clusters
+    assert ac.runPipeline(blue.copy(), inputs(1))[2][0] == 38
+    assert ac.runPipeline(red.copy(), inputs(0))[2][0] == 34
+    assert ac.ALLIANCES[0][0] == "RED" and ac.ALLIANCES[1][0] == "BLUE"
+    for invalid_code in (2, 99):
+        assert ac.runPipeline(blue.copy(), inputs(invalid_code))[2] == ac.NO_TARGET
+        assert ac.runPipeline(red.copy(), inputs(invalid_code))[2][0] == 34
 
     # Camera pitch: place the cluster in the level frame (right, up, forward),
     # express it in the pitched camera's frame, render, and check the script
@@ -180,7 +210,7 @@ def main():
     for cam_pitch, level in [(20, (2, 10, 25)), (45, (-3, 20, 20)), (90, (1, 30, 0.0)),
                              (90, (2, 25, -6))]:
         tvec = to_camera(level, cam_pitch)
-        py = ac.runPipeline(render(38, {0, 1, 2, 3}, euler(0, 0, 0), tvec), inputs(0, cam_pitch))[2]
+        py = ac.runPipeline(render(38, {0, 1, 2, 3}, euler(0, 0, 0), tvec), inputs(1, cam_pitch))[2]
         err = math.dist(position(py), level)
         _, exp_bearing, _, exp_elev = expected(*level)
         ang = max(abs(py[3] - exp_bearing), abs(py[5] - exp_elev))
@@ -201,7 +231,7 @@ def main():
         R = np.column_stack([x_cam, np.cross(z_cam, x_cam), z_cam])
         rvec = cv2.Rodrigues(R)[0].ravel()
         py = ac.runPipeline(render(38, {0, 1, 2, 3}, rvec, to_camera(center, cam_pitch)),
-                            inputs(0, cam_pitch))[2]
+                            inputs(1, cam_pitch))[2]
         assert py[0] == 38 and abs(py[6] - tilt) < 2, (tilt, py)
         assert abs(py[2] - 30) < 0.6 and abs(py[4] - 20) < 0.6, (tilt, py)
 
@@ -212,10 +242,10 @@ def main():
     for bad in ({"margin": ac.MIN_DECISION_MARGIN - 1}, {"hamming": ac.MAX_HAMMING + 1}):
         ac.detector.detect = lambda g, bad=bad: [{**d, **bad} for d in real_detect(g)]
         try:
-            assert ac.runPipeline(img, inputs(0))[2] == ac.NO_TARGET, bad
+            assert ac.runPipeline(img.copy(), inputs(1))[2] == ac.NO_TARGET, bad
         finally:
             ac.detector.detect = real_detect
-    assert ac.runPipeline(img, inputs(0))[2][:2] == [38, 2]
+    assert ac.runPipeline(img.copy(), inputs(1))[2][:2] == [38, 2]
 
     # Upside-down mount: the sensor frame is the upright view rotated 180 deg
     # about the lens axis. Render what the sensor sees (with the real, sensor
@@ -229,7 +259,7 @@ def main():
             rvec, tvec = euler(r, p, y), np.array(t, float)
             R_sensor = flip @ cv2.Rodrigues(rvec)[0]
             raw = render(38, vis, cv2.Rodrigues(R_sensor)[0].ravel(), flip @ tvec)
-            contour, out_img, py = ac.runPipeline(raw.copy(), inputs(0))
+            contour, out_img, py = ac.runPipeline(raw.copy(), inputs(1))
             truth = (tvec[0], -tvec[1], tvec[2])
             exp_rng, exp_bearing, exp_height, exp_elev = expected(*truth)
             tol = 0.03 * tvec[2]
@@ -238,18 +268,22 @@ def main():
             assert abs(py[3] - exp_bearing) < 0.5 and abs(py[5] - exp_elev) < 0.5, py
             assert abs(py[6] - sticker_pitch_truth(rvec)) < 5, py
             assert abs((py[7] + r + 180) % 360 - 180) < 5, py
-            # Stream and contour come back in the sensor's orientation: the
-            # contour matches what normal mode finds on the same sensor image.
+            # The contour sent back to the stream is in raw sensor coordinates.
             assert out_img.shape == raw.shape
+            edges = np.array([[-8.125, -ac.HALF, 0], [8.125, -ac.HALF, 0],
+                              [8.125, ac.HALF, 0], [-8.125, ac.HALF, 0]])
+            sensor_rvec = cv2.Rodrigues(R_sensor)[0]
+            expected_contour = cv2.projectPoints(edges, sensor_rvec, flip @ tvec, K, D)[0]
+            assert np.abs(contour - expected_contour).max() <= 12, (r, p, y, vis, contour)
+            # The same raw image without mount correction appears upside down.
             ac.UPSIDE_DOWN = 0
-            normal_contour = ac.runPipeline(raw.copy(), inputs(0))[0]
+            assert ac.runPipeline(raw.copy(), inputs(1))[2] == ac.NO_TARGET
             ac.UPSIDE_DOWN = 1
-            assert np.abs(contour.reshape(-1, 2) - normal_contour.reshape(-1, 2)).max() <= 3
         # Pitched camera, upside down
         level = (2, 10, 25)
         tvec = to_camera(level, 20)
         raw = render(38, {0, 1, 2, 3}, cv2.Rodrigues(flip)[0].ravel(), flip @ tvec)
-        py = ac.runPipeline(raw, inputs(0, 20))[2]
+        py = ac.runPipeline(raw, inputs(1, 20))[2]
         assert math.dist(position(py), level) < 0.6, py
     finally:
         ac.UPSIDE_DOWN = 0
@@ -257,26 +291,33 @@ def main():
     # No robot inputs (llrobot all zeros): the script uses CAM_PITCH and
     # DEFAULT_ALLIANCE. Scene rendered with the camera pitched CAM_PITCH.
     level = (2, 12, 25)
-    pitched = render(38, {0, 1, 2, 3}, euler(0, 0, 0), to_camera(level, ac.CAM_PITCH))
-    py = ac.runPipeline(pitched.copy(), [0] * 8)[2]
-    assert py[0] == 38 and math.dist(position(py), level) < 0.6, py
-    saved = ac.DEFAULT_ALLIANCE
-    try:
-        ac.DEFAULT_ALLIANCE = 2  # red only: the blue cluster is ignored
-        assert ac.runPipeline(pitched.copy(), [0] * 8)[2] == ac.NO_TARGET
-        # ...but robot inputs (llrobot[0] != 0) override the defaults
-        assert ac.runPipeline(pitched.copy(), inputs(1, ac.CAM_PITCH))[2][0] == 38
-    finally:
-        ac.DEFAULT_ALLIANCE = saved
+    tvec = to_camera(level, ac.CAM_PITCH)
+    pitched_red = render(34, {0, 1, 2, 3}, euler(0, 0, 0), tvec)
+    pitched_blue = render(38, {0, 1, 2, 3}, euler(0, 0, 0), tvec)
+    py = ac.runPipeline(pitched_red, [0] * 8)[2]
+    assert py[0] == 34 and math.dist(position(py), level) < 0.6, py
+    assert ac.runPipeline(pitched_blue.copy(), [0] * 8)[2] == ac.NO_TARGET
+    assert ac.runPipeline(pitched_blue.copy(), inputs(1, ac.CAM_PITCH))[2][0] == 38
 
     # Both alliance clusters in view: near one with 1 tag vs far one with 4.
     # The near one (biggest tag) must win.
     near = render(34, {2}, euler(0, 0, 0), np.array([-9, 0, 22.0]))
     far = render(30, {0, 1, 2, 3}, euler(0, 0, 0), np.array([11, 0, 45.0]))
     both = np.where(np.abs(near.astype(int) - 110) > 20, near, far).astype(np.uint8)
-    for alliance in (2, 0):  # red, any
-        py = ac.runPipeline(both.copy(), inputs(alliance))[2]  # runPipeline draws on the image
-        assert py[0] == 34 and py[1] == 1, (alliance, py)
+    py = ac.runPipeline(both.copy(), inputs(0))[2]  # runPipeline draws on the image
+    assert py[0] == 34 and py[1] == 1, py
+
+    # A larger upside-down target must yield to a smaller upright target.
+    near_down = render(34, {1}, euler(180, 0, 0), np.array([-9, 0, 22.0]))
+    mixed = np.where(np.abs(near_down.astype(int) - 110) > 20, near_down, far).astype(np.uint8)
+    tags = ac.detector.detect(cv2.cvtColor(mixed, cv2.COLOR_BGR2GRAY))
+    near_area = max(cv2.contourArea(d["lb-rb-rt-lt"].astype(np.float32))
+                    for d in tags if d["id"] == 35)
+    far_area = max(cv2.contourArea(d["lb-rb-rt-lt"].astype(np.float32))
+                   for d in tags if 30 <= d["id"] <= 33)
+    assert near_area > far_area
+    py = ac.runPipeline(mixed.copy(), inputs(0))[2]
+    assert py[:2] == [30, 4], py
 
     print("%d/%d cases passed, worst position error %.2f in, median runPipeline %.1f ms"
           % (total - failures, total, worst_in, 1000 * sorted(times)[len(times) // 2]))
