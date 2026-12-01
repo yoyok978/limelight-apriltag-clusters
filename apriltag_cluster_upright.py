@@ -84,6 +84,9 @@ READOUT = 1
 # Absolute image roll must be below this limit for a cluster to count as upright.
 UPRIGHT_ROLL_LIMIT_DEG = 90.0
 
+# Minimum pitch required for a detection to be considered valid
+MIN_PITCH = 0
+
 # 1 = Limelight mounted upside down: the image is rotated 180 degrees for analysis and
 # rotated back after drawing. Set Stream Orientation to Upside-down to view it.
 UPSIDE_DOWN = 0
@@ -315,5 +318,8 @@ def solve_upright_cluster(obj, img, K, D, cam_pitch):
     R, _ = cv2.Rodrigues(rvec)
     _, n_up, n_fwd = level(-R[:, 2])
     st_pitch = math.degrees(math.atan2(-n_fwd, -n_up))
+
+    if st_pitch < MIN_PITCH:
+        return None
 
     return p[0], outline, (rng, bearing, height, elevation, st_pitch, roll)
